@@ -272,9 +272,10 @@ test.describe.serial('a working day', () => {
 
     const she = await (await browser.newContext()).newPage();
     await signIn(she, SHE.email, SHE.own);
-    // wait for sign-in to land on the dashboard first, or that redirect can undo the menu click
-    await expect(she.getByRole('heading', { level: 1, name: /Dashboard/ })).toBeVisible();
     await openMenu(she, 'SHE Talks & Training');
+    // the page loads while the dashboard is still shown; choosing a region before it appears would use the
+    // dashboard's Region filter (and cancel the move to this page)
+    await expect(she.getByRole('heading', { level: 1, name: 'SHE Talks & Training' })).toBeVisible();
     await she.getByLabel('Region').selectOption('Harare East');
     const row = she.getByRole('region', { name: 'Completion by site' }).getByRole('row', { name: /Msasa Depot/ });
     // the site was added today, so the only week due is this one (if its window is open)
