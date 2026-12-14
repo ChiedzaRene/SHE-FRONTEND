@@ -28,6 +28,9 @@ npm run build
   back from the Carto to the OpenStreetMap background (and shows a message if neither loads), and lists any
   site that has no coordinates.
 * The list of sites is cached for 60 seconds across pages (`src/api/endpoints.js`).
+* **SHE Talks & Training > SHE trainings**: site managers record the trainings their own site runs (no site picker).
+  These show **Awaiting verification** until the SHE team clicks **Verify** or **Send back** with what to fix; a sent-back
+  training shows the note and a **Fix and resend** button for the site. Trainings the SHE team records are verified at once.
 
 ---
 

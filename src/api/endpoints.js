@@ -137,9 +137,14 @@ export const trainingsApi = {
   getOne: (id) => api.get(`/trainings/${id}`),
   create: (data) => api.post("/trainings/", data),
   update: (id, data) => api.put(`/trainings/${id}`, data),
-  // SHE team / admins: a training they gave, with its supporting document.
+  // A training with its supporting document. The SHE team records the trainings it gives (verified at once);
+  // a site manager records their own site's trainings, which wait for the SHE team to verify them.
   // form: FormData with site_id, date, training_module, trainer_name, personnel, trained_employees, type, comments, file
   record: (form, onUploadProgress) => api.post("/trainings/record", form, { onUploadProgress }),
+  // SHE team: { decision: "verify" } or { decision: "return", note: "what the site needs to fix" }
+  review: (id, data) => api.post(`/trainings/${id}/review`, data),
+  // site manager: fix a training the SHE team sent back (same fields as record, one site; file optional)
+  resubmit: (id, form) => api.post(`/trainings/${id}/resubmit`, form),
   viewDocument: (id) => api.get(`/trainings/${id}/document/view`, { responseType: "blob" }),
   downloadDocument: async (id, filename) => {
     const res = await api.get(`/trainings/${id}/document`, { responseType: "blob" });

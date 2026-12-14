@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Upload, CalendarCheck, CalendarX, Clock, Eye, Download, Plus, X, Users, CheckCircle2, AlertTriangle, Lock, PlayCircle } from "lucide-react";
+import { Upload, CalendarCheck, CalendarX, Clock, Eye, Download, Plus, X, Users, CheckCircle2, AlertTriangle, Lock, PlayCircle, Hourglass, Undo2, ShieldCheck } from "lucide-react";
 import { safetyTalksApi, sitesApi, trainingsApi } from "../api/endpoints";
 import { useAuth } from "../context/AuthContext";
 import { isReadOnly } from "../utils/roles";
@@ -20,7 +20,9 @@ const PERIODS = [
   { value: "ytd", label: "Year to date" },
   { value: "12m", label: "Last 12 months" },
 ];
-const TRAINING_SUGGESTIONS = ["Fire fighting", "First aid", "Spill response", "Emergency evacuation", "PPE", "Manual handling"];
+// may verify the trainings sites record (the same people the backend allows)
+const TEAM_ROLES = ["super_admin", "admin", "she_team", "she_officer"];
+const TRAINING_SUGGESTIONS = ["Fire fighting", "First aid", "Spill response", "Emergency evacuation", "PPE", "Manual handling", "Site induction", "Toolbox training"];
 
 // "2026-10-19" -> "Mon 19 Oct 2026" (dates are calendar days, so build them locally, not from UTC)
 const day = (iso, opts = { weekday: "short", day: "numeric", month: "short", year: "numeric" }) => {
@@ -495,13 +497,23 @@ function TalksTracker() {
 
 // ---------------- SHE trainings (fire fighting, first aid...) ----------------
 
-function TrainingForm({ sites, onSaved, onCancel }) {
+// fixedSite: a site manager records a training for their own site only (no site picker).
+// editing: a training the SHE team sent back, which the site fixes and sends again.
+function TrainingForm({ sites, fixedSite, editing, onSaved, onCancel }) {
   const { notify } = useFeedback();
-  const [f, setF] = useState({ date: todayIso(), training_module: "", trainer_name: "", personnel: "", type: "", comments: "", video_link: "" });
+  const [f, setF] = useState(() => editing ? {
+    date: String(editing.date || "").slice(0, 10) || todayIso(), training_module: editing.training_module || "",
+    trainer_name: editing.trainer_name || "", personnel: editing.personnel || "", type: editing.type || "",
+    comments: editing.comments || "", video_link: editing.video_link || "",
+  } : { date: todayIso(), training_module: "", trainer_name: "", personnel: "", type: "", comments: "", video_link: "" });
   // one training can be given to several sites at once; each site has its own number trained
-  const [counts, setCounts] = useState({});
+  const [counts, setCounts] = useState(() => {
+    if (editing) return { [editing.site_id]: String(editing.trained_employees || "") };
+    return fixedSite ? { [fixedSite.id]: "" } : {};
+  });
+  const bySite = Boolean(fixedSite || editing);
   const [find, setFind] = useState("");
-  const chosen = sites.filter((s) => s.id in counts);
+  const chosen = bySite ? [fixedSite || { id: editing.site_id, name: "" }] : sites.filter((s) => s.id in counts);
   const toggleSite = (id) => setCounts((c) => {
     const next = { ...c };
     if (id in next) delete next[id];
@@ -523,16 +535,19 @@ function TrainingForm({ sites, onSaved, onCancel }) {
     if (missing) return setError(chosen.length > 1 ? `Enter how many people were trained at ${missing.name}.` : "Enter how many people were trained.");
     const link = f.video_link.trim();
     if (link && !/^https:\/\/\S+$/.test(link)) return setError("The recording link must be a full web address starting with https://");
-    if (!file && !link) return setError("Attach the supporting document (e.g. the attendance register), or give the link to the recording.");
+    if (!file && !link && !editing?.has_document) return setError("Attach the supporting document (e.g. the attendance register), or give the link to the recording.");
     if (file && file.size > MAX_BYTES) return setError("The file is too large (the limit is 10 MB).");
     const form = new FormData();
     Object.entries(f).forEach(([k, v]) => { if (String(v).trim()) form.append(k, String(v).trim()); });
-    chosen.forEach((s) => { form.append("site_id", String(s.id)); form.append("trained_employees", String(counts[s.id])); });
+    chosen.forEach((s) => {
+      if (!editing) form.append("site_id", String(s.id));
+      form.append("trained_employees", String(counts[s.id]));
+    });
     if (file) form.append("file", file);
     setBusy(true);
     try {
-      const res = await trainingsApi.record(form);
-      notify("Training recorded", "success");
+      const res = editing ? await trainingsApi.resubmit(editing.id, form) : await trainingsApi.record(form);
+      notify(bySite ? "Training sent to the SHE team to verify" : "Training recorded", "success");
       onSaved(res.data);
     } catch (err) {
       setError(await errorText(err, "The training couldn't be recorded."));
@@ -542,17 +557,26 @@ function TrainingForm({ sites, onSaved, onCancel }) {
   };
 
   return (
-    <form className="card tt-pad" onSubmit={submit} aria-label="Record a training">
+    <form className="card tt-pad" onSubmit={submit} aria-label={editing ? "Fix and resend the training" : "Record a training"}>
       <div className="card-header" style={{ padding: 0, border: 0, marginBottom: 12 }}>
-        <div className="card-title">Record a training</div>
+        <div className="card-title">{editing ? "Fix and resend the training" : "Record a training"}</div>
         <button type="button" className="btn btn-outline btn-sm" onClick={onCancel} aria-label="Close the training form"><X size={16} /></button>
       </div>
+      {editing?.review_note && (
+        <div className="tr-review-note" role="note"><Undo2 size={15} aria-hidden="true" /> <span><strong>The SHE team asked you to fix:</strong> {editing.review_note}</span></div>
+      )}
+      {bySite && (
+        <p className="tt-muted" style={{ marginTop: 0 }}>
+          For a training given at {fixedSite?.name || "your site"} (an induction, a drill, a toolbox training…). It counts straight
+          away, and the SHE team checks the details and verifies it.
+        </p>
+      )}
       <div className="tt-form-grid">
         <div className="form-group">
           <label className="form-label" htmlFor="tr-date">Date</label>
           <input id="tr-date" type="date" className="form-control" max={todayIso()} value={f.date} onChange={set("date")} />
         </div>
-        <fieldset className="form-group tt-wide tr-sites">
+        {!bySite && <fieldset className="form-group tt-wide tr-sites">
           <legend className="form-label">Sites trained <span className="tt-muted">(choose every site that attended)</span></legend>
           {sites.length > 8 && (
             <input type="search" className="form-control" aria-label="Find a site" placeholder="Find a site or region"
@@ -567,7 +591,7 @@ function TrainingForm({ sites, onSaved, onCancel }) {
             ))}
             {!shown.length && <span className="tt-muted">No site matches.</span>}
           </div>
-        </fieldset>
+        </fieldset>}
         <div className="form-group">
           <label className="form-label" htmlFor="tr-name">Name of training</label>
           <input id="tr-name" className="form-control" list="tr-suggestions" maxLength={200} value={f.training_module}
@@ -605,7 +629,7 @@ function TrainingForm({ sites, onSaved, onCancel }) {
           </div>
         )}
         <div className="form-group">
-          <label className="form-label" htmlFor="tr-file">Supporting document</label>
+          <label className="form-label" htmlFor="tr-file">Supporting document{editing?.has_document ? " (leave empty to keep " + editing.document_name + ")" : ""}</label>
           <input id="tr-file" type="file" className="form-control" accept={ACCEPT} onChange={(e) => setFile(e.target.files[0] || null)} />
         </div>
         <div className="form-group tt-wide">
@@ -622,19 +646,89 @@ function TrainingForm({ sites, onSaved, onCancel }) {
       {error && <div className="share-error" role="alert" style={{ margin: "0 0 12px" }}>{error}</div>}
       <div className="tt-form-actions">
         <button type="button" className="btn btn-outline" onClick={onCancel} disabled={busy}>Cancel</button>
-        <button type="submit" className="btn btn-primary" disabled={busy}><Upload size={16} /> {busy ? "Saving…" : "Record training"}</button>
+        <button type="submit" className="btn btn-primary" disabled={busy}>
+          <Upload size={16} /> {busy ? "Saving…" : editing ? "Resend to the SHE team" : bySite ? "Submit training" : "Record training"}
+        </button>
       </div>
     </form>
   );
 }
 
-function SheTrainings({ canRecord }) {
+const TRAINING_STATUS = {
+  verified: { label: "Verified", cls: "badge-green", Icon: ShieldCheck },
+  submitted: { label: "Awaiting verification", cls: "badge-amber", Icon: Hourglass },
+  returned: { label: "Sent back to the site", cls: "badge-red", Icon: Undo2 },
+};
+
+// Status, who recorded it, and (for the SHE team) verify or send back; (for the site) fix a sent-back training
+function TrainingStatus({ t, canReview, canFix, onChanged, onFix }) {
+  const { notify } = useFeedback();
+  const [returning, setReturning] = useState(false);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const st = TRAINING_STATUS[t.status] || TRAINING_STATUS.verified;
+  const review = async (decision) => {
+    setError("");
+    if (decision === "return" && note.trim().length < 2) return setError("Say what the site needs to fix.");
+    setBusy(true);
+    try {
+      const res = await trainingsApi.review(t.id, decision === "verify" ? { decision } : { decision, note: note.trim() });
+      notify(decision === "verify" ? "Training verified" : "Training sent back to the site", "success");
+      setReturning(false);
+      onChanged(res.data);
+    } catch (err) {
+      setError(await errorText(err, "That didn't work. Try again."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="tr-status">
+      <span className={`badge ${st.cls}`}><st.Icon size={12} aria-hidden="true" /> {st.label}</span>
+      {t.recorded_by_name && <div className="tt-muted">{t.recorded_by_site ? "Recorded by the site" : "Recorded"}: {t.recorded_by_name}</div>}
+      {t.status === "verified" && t.recorded_by_site && t.verified_by_name && <div className="tt-muted">Verified by {t.verified_by_name}</div>}
+      {t.status === "returned" && t.review_note && <div className="tr-review-note-sm">“{t.review_note}”</div>}
+      {canReview && t.status === "submitted" && !returning && (
+        <div className="tr-review-actions">
+          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => review("verify")}
+            aria-label={`Verify ${t.training_module}`}><CheckCircle2 size={14} aria-hidden="true" /> Verify</button>
+          <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => setReturning(true)}
+            aria-label={`Send ${t.training_module} back to the site`}><Undo2 size={14} aria-hidden="true" /> Send back</button>
+        </div>
+      )}
+      {canReview && returning && (
+        <div className="tr-review-actions tr-review-form">
+          <label className="sr-only" htmlFor={`tr-note-${t.id}`}>What the site needs to fix</label>
+          <textarea id={`tr-note-${t.id}`} className="form-control" rows={2} maxLength={1000} value={note}
+            placeholder="What the site needs to fix" onChange={(e) => setNote(e.target.value)} />
+          <div>
+            <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => { setReturning(false); setError(""); }}>Cancel</button>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => review("return")}>Send back</button>
+          </div>
+        </div>
+      )}
+      {canFix && t.status === "returned" && (
+        <div className="tr-review-actions">
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => onFix(t)}>Fix and resend</button>
+        </div>
+      )}
+      {error && <div className="share-error" role="alert">{error}</div>}
+    </div>
+  );
+}
+
+function SheTrainings({ canRecord, canReview, mySiteId }) {
   const { notify } = useFeedback();
   const newIds = useNewItems("trainings");
   const [trainings, setTrainings] = useState(null);
   const [sites, setSites] = useState([]);
   const [adding, setAdding] = useState(false);
+  const [fixing, setFixing] = useState(null);
+  const [awaitingOnly, setAwaitingOnly] = useState(false);
   const [open, setOpen] = useState(null);
+  const isSite = Boolean(mySiteId);
+  const mySite = isSite ? (sites.find((s) => s.id === mySiteId) || { id: mySiteId, name: "" }) : null;
 
   const load = useCallback(() => {
     trainingsApi.getAll().then((r) => setTrainings(r.data || [])).catch(() => setTrainings([]));
@@ -650,7 +744,8 @@ function SheTrainings({ canRecord }) {
   // a training given to several sites at once is one row, with each site's number trained
   const rows = [];
   const bySession = {};
-  trainings.forEach((t) => {
+  const awaiting = trainings.filter((t) => t.status === "submitted").length;
+  trainings.filter((t) => !awaitingOnly || t.status === "submitted").forEach((t) => {
     if (t.session_id && bySession[t.session_id]) return bySession[t.session_id].parts.push(t);
     const row = { ...t, parts: [t] };
     if (t.session_id) bySession[t.session_id] = row;
@@ -658,16 +753,30 @@ function SheTrainings({ canRecord }) {
   });
   return (
     <div className="tt-stack">
-      {canRecord && !adding && (
+      {canRecord && !adding && !fixing && (
         <div><button type="button" className="btn btn-primary" onClick={() => setAdding(true)}><Plus size={16} /> Record a training</button></div>
       )}
-      {adding && <TrainingForm sites={sites} onCancel={() => setAdding(false)} onSaved={() => { setAdding(false); load(); }} />}
+      {adding && (
+        <TrainingForm sites={sites} fixedSite={mySite} onCancel={() => setAdding(false)} onSaved={() => { setAdding(false); load(); }} />
+      )}
+      {fixing && (
+        <TrainingForm key={fixing.id} sites={sites} fixedSite={mySite} editing={fixing} onCancel={() => setFixing(null)}
+          onSaved={() => { setFixing(null); load(); }} />
+      )}
       <section className="card" aria-label="Trainings">
-        <div className="card-header"><div className="card-title">Trainings ({rows.length})</div></div>
+        <div className="card-header">
+          <div className="card-title">Trainings ({rows.length})</div>
+          {canReview && (awaiting > 0 || awaitingOnly) && (
+            <button type="button" className={`btn btn-sm ${awaitingOnly ? "btn-primary" : "btn-outline"}`} aria-pressed={awaitingOnly}
+              onClick={() => setAwaitingOnly((v) => !v)}>
+              <Hourglass size={14} aria-hidden="true" /> Awaiting verification ({awaiting})
+            </button>
+          )}
+        </div>
         {rows.length ? (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Date</th><th>Training</th><th>Trainer</th><th>Personnel trained</th><th>Site</th><th>Document / recording</th></tr></thead>
+              <thead><tr><th>Date</th><th>Training</th><th>Trainer</th><th>Personnel trained</th><th>Site</th><th>Document / recording</th><th>Status</th></tr></thead>
               <tbody>
                 {rows.map((t) => (
                   <tr key={t.id}>
@@ -700,12 +809,16 @@ function SheTrainings({ canRecord }) {
                       )}
                       {!t.has_document && !t.video_link && <span className="tt-muted">—</span>}
                     </td>
+                    <td>
+                      <TrainingStatus t={t} canReview={canReview} canFix={isSite && t.site_id === mySiteId}
+                        onChanged={load} onFix={(x) => { setAdding(false); setFixing(x); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        ) : <div className="files-empty">No trainings recorded yet.</div>}
+        ) : <div className="files-empty">{awaitingOnly ? "No trainings are waiting to be verified." : "No trainings recorded yet."}</div>}
       </section>
       {open && (
         <FileViewer
@@ -735,8 +848,8 @@ export default function Trainings() {
           <h1 className="page-title">SHE Talks &amp; Training</h1>
           <p className="page-subtitle">
             {isManager
-              ? "Give the SHE talk each week and submit it between Sunday and the end of Tuesday. Trainings given at your site by the SHE team are listed too."
-              : "Weekly SHE talks from every site, and trainings given by the SHE team."}
+              ? "Give the SHE talk each week and submit it between Sunday and the end of Tuesday. Record the trainings your site runs for the SHE team to verify; trainings the SHE team gives you are listed too."
+              : "Weekly SHE talks from every site, trainings given by the SHE team, and trainings sites record for the SHE team to verify."}
           </p>
         </div>
       </div>
@@ -748,7 +861,13 @@ export default function Trainings() {
           <Users size={16} aria-hidden="true" /> SHE trainings
         </button>
       </div>
-      {tab === "talks" ? (isManager ? <ManagerTalks /> : <TalksTracker />) : <SheTrainings canRecord={!isManager && user?.role !== "regional_manager" && !isReadOnly(user?.role)} />}
+      {tab === "talks" ? (isManager ? <ManagerTalks /> : <TalksTracker />) : (
+        <SheTrainings
+          canRecord={(isManager && Boolean(user?.site_id)) || (!isManager && user?.role !== "regional_manager" && !isReadOnly(user?.role))}
+          canReview={TEAM_ROLES.includes(user?.role)}
+          mySiteId={isManager ? user?.site_id : null}
+        />
+      )}
     </div>
   );
 }
