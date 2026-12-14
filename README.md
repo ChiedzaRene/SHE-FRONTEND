@@ -29,6 +29,13 @@ npm run build
   site that has no coordinates.
 * The list of sites is cached for 60 seconds across pages (`src/api/endpoints.js`).
 
+## Docker
+
+`Dockerfile` builds the app and serves it with nginx on port 8080 (`docker/nginx.conf`). nginx also
+forwards `/api/*` to a backend reachable as `backend:8000`, so the image is built with
+`REACT_APP_API_URL=/api` by default. To run the frontend, backend and database together, use the
+`docker-compose.yml` in the SHE-BACKEND repository (see "Running with Docker" in its README).
+
 ---
 
 # Getting Started with Create React App

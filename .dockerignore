@@ -1,0 +1,12 @@
+.git
+.github
+node_modules
+build
+build-full
+e2e
+test-results
+playwright-report
+doc
+.env
+.env.*
+Dockerfile
