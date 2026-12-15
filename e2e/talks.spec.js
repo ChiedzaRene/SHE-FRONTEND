@@ -235,12 +235,124 @@ test('one training given to several sites at once records each site with its own
   await expect(row).toContainText('12');
 });
 
-test('site managers see SHE trainings but cannot record them', async ({ page }) => {
-  await mockApi(page, { 'GET /sites': [{ id: 1, name: 'Msasa Depot' }], 'GET /trainings': [] });
+test('a site manager records their own site\'s training, which waits for the SHE team to verify it', async ({ page }) => {
+  let sent = null;
+  let list = [];
+  const saved = { id: 9, site_id: 1, user_id: 3, training_module: 'Site induction', personnel: 'Tariro Dube, Kuda Ncube',
+    trainer_name: 'Tendai Moyo', trained_employees: 2, total_employees: 2, date: '2026-10-14T00:00:00', type: null,
+    comments: null, document_name: 'induction.pdf', document_type: 'application/pdf', document_size: 100, has_document: true,
+    document_viewable: true, status: 'submitted', recorded_by_name: 'Tendai Moyo', recorded_by_site: true };
+  await mockApi(page, {
+    'GET /sites': [{ id: 1, name: 'Msasa Depot' }],
+    'POST /trainings/record': (route, req) => { sent = req.postDataBuffer().toString('latin1'); list = [saved]; return route.fulfill(json(201, saved)); },
+  });
+  await page.route('http://api.test/trainings/', (route) => route.request().method() === 'GET'
+    ? route.fulfill(json(200, list)) : route.fallback());
   await signIn(page, { role: 'site_manager', site_id: 1 });
   await page.goto('/trainings?tab=trainings');
-  await expect(page.getByRole('tab', { name: 'SHE trainings' })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('button', { name: 'Record a training' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Record a training' }).click();
+  const form = page.getByRole('form', { name: 'Record a training' });
+  await expect(form).toContainText('the SHE team checks the details and verifies it');
+  await expect(form.getByRole('group', { name: /Sites trained/ })).toHaveCount(0);       // only their own site
+  await form.getByLabel('Date').fill('2026-10-14');
+  await form.getByLabel('Name of training').fill('Site induction');
+  await form.getByLabel('Trainer').fill('Tendai Moyo');
+  await form.getByLabel('Personnel trained').fill('Tariro Dube, Kuda Ncube');
+  await form.getByLabel('Number trained').fill('2');
+  await form.getByLabel('Supporting document').setInputFiles({ name: 'induction.pdf', mimeType: 'application/pdf', buffer: PDF });
+  await form.getByRole('button', { name: 'Submit training' }).click();
+
+  const row = page.getByRole('region', { name: 'Trainings' }).getByRole('row', { name: /Site induction/ });
+  await expect(row).toContainText('Awaiting verification');
+  await expect(row).toContainText('Recorded by the site: Tendai Moyo');
+  await expect(row.getByRole('button', { name: /Verify/ })).toHaveCount(0);             // only the SHE team verifies
+  for (const part of ['name="site_id"\r\n\r\n1', 'name="training_module"\r\n\r\nSite induction',
+    'name="trained_employees"\r\n\r\n2', 'filename="induction.pdf"']) expect(sent).toContain(part);
+});
+
+test('the SHE team verifies a site\'s training, or sends it back with what to fix', async ({ page }) => {
+  const reviews = [];
+  const base = { site_id: 1, user_id: 3, personnel: 'New staff', trainer_name: 'Tendai Moyo', trained_employees: 2,
+    total_employees: 2, date: '2026-10-14T00:00:00', type: null, comments: null, has_document: true,
+    document_name: 'register.pdf', document_viewable: true, recorded_by_name: 'Tendai Moyo', recorded_by_site: true };
+  let list = [
+    { ...base, id: 11, training_module: 'Site induction', status: 'submitted' },
+    { ...base, id: 12, training_module: 'Fire drill', status: 'submitted' },
+    { ...base, id: 13, training_module: 'First aid', status: 'verified', recorded_by_site: false, recorded_by_name: 'Rudo Chikore' },
+  ];
+  await mockApi(page, {
+    'GET /sites': [{ id: 1, name: 'Msasa Depot' }],
+    'POST /trainings/11/review': (route, req) => {
+      reviews.push([11, req.postDataJSON()]);
+      list = list.map((t) => (t.id === 11 ? { ...t, status: 'verified', verified_by_name: 'she@x.com' } : t));
+      return route.fulfill(json(200, list[0]));
+    },
+    'POST /trainings/12/review': (route, req) => {
+      reviews.push([12, req.postDataJSON()]);
+      list = list.map((t) => (t.id === 12 ? { ...t, status: 'returned', review_note: req.postDataJSON().note } : t));
+      return route.fulfill(json(200, list[1]));
+    },
+  });
+  await page.route('http://api.test/trainings/', (route) => route.request().method() === 'GET'
+    ? route.fulfill(json(200, list)) : route.fallback());
+  await signIn(page, { role: 'she_team' });
+  await page.goto('/trainings?tab=trainings');
+  const trainings = page.getByRole('region', { name: 'Trainings' });
+
+  // the waiting ones can be shown on their own
+  await trainings.getByRole('button', { name: 'Awaiting verification (2)' }).click();
+  await expect(trainings.getByRole('row', { name: /First aid/ })).toHaveCount(0);
+  await trainings.getByRole('button', { name: 'Awaiting verification (2)' }).click();
+  await expect(trainings.getByRole('row', { name: /First aid/ })).toContainText('Verified');
+
+  await trainings.getByRole('button', { name: 'Verify Site induction' }).click();
+  await expect(trainings.getByRole('row', { name: /Site induction/ })).toContainText('Verified by she@x.com');
+
+  const drill = trainings.getByRole('row', { name: /Fire drill/ });
+  await drill.getByRole('button', { name: 'Send Fire drill back to the site' }).click();
+  await drill.getByRole('button', { name: 'Send back', exact: true }).click();
+  await expect(drill.getByRole('alert')).toContainText('what the site needs to fix');
+  await drill.getByLabel('What the site needs to fix').fill('Attach the signed register');
+  await drill.getByRole('button', { name: 'Send back', exact: true }).click();
+  await expect(drill).toContainText('Sent back to the site');
+  await expect(drill).toContainText('Attach the signed register');
+  expect(reviews).toEqual([[11, { decision: 'verify' }], [12, { decision: 'return', note: 'Attach the signed register' }]]);
+});
+
+test('a site fixes a training the SHE team sent back and resends it', async ({ page }) => {
+  let sent = null;
+  const returned = { id: 12, site_id: 1, user_id: 3, training_module: 'Fire drill', personnel: 'Forecourt staff',
+    trainer_name: 'Tendai Moyo', trained_employees: 6, total_employees: 6, date: '2026-10-13T00:00:00', type: null,
+    comments: null, has_document: true, document_name: 'register.pdf', document_viewable: true, status: 'returned',
+    review_note: 'Attach the signed register', recorded_by_name: 'Tendai Moyo', recorded_by_site: true };
+  let list = [returned];
+  await mockApi(page, {
+    'GET /sites': [{ id: 1, name: 'Msasa Depot' }],
+    'POST /trainings/12/resubmit': (route, req) => {
+      sent = req.postDataBuffer().toString('latin1');
+      list = [{ ...returned, status: 'submitted', review_note: null, document_name: 'signed.pdf' }];
+      return route.fulfill(json(200, list[0]));
+    },
+  });
+  await page.route('http://api.test/trainings/', (route) => route.request().method() === 'GET'
+    ? route.fulfill(json(200, list)) : route.fallback());
+  await signIn(page, { role: 'site_manager', site_id: 1 });
+  await page.goto('/trainings?tab=trainings');
+  const row = page.getByRole('region', { name: 'Trainings' }).getByRole('row', { name: /Fire drill/ });
+  await expect(row).toContainText('Sent back to the site');
+  await expect(row).toContainText('Attach the signed register');
+  await row.getByRole('button', { name: 'Fix and resend' }).click();
+
+  const form = page.getByRole('form', { name: 'Fix and resend the training' });
+  await expect(form).toContainText('The SHE team asked you to fix: Attach the signed register');
+  await expect(form.getByLabel('Name of training')).toHaveValue('Fire drill');
+  await expect(form.getByLabel('Number trained')).toHaveValue('6');
+  await form.getByLabel(/Supporting document/).setInputFiles({ name: 'signed.pdf', mimeType: 'application/pdf', buffer: PDF });
+  await form.getByRole('button', { name: 'Resend to the SHE team' }).click();
+  await expect(row).toContainText('Awaiting verification');
+  expect(sent).not.toContain('name="site_id"');
+  for (const part of ['name="training_module"\r\n\r\nFire drill', 'name="trained_employees"\r\n\r\n6',
+    'filename="signed.pdf"']) expect(sent).toContain(part);
 });
 
 test('the dashboards show weekly talk completion, and the SHE dashboard filters by region', async ({ page }) => {

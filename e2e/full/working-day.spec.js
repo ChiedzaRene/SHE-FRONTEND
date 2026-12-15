@@ -273,6 +273,9 @@ test.describe.serial('a working day', () => {
     const she = await (await browser.newContext()).newPage();
     await signIn(she, SHE.email, SHE.own);
     await openMenu(she, 'SHE Talks & Training');
+    // the page loads while the dashboard is still shown; choosing a region before it appears would use the
+    // dashboard's Region filter (and cancel the move to this page)
+    await expect(she.getByRole('heading', { level: 1, name: 'SHE Talks & Training' })).toBeVisible();
     await she.getByLabel('Region').selectOption('Harare East');
     const row = she.getByRole('region', { name: 'Completion by site' }).getByRole('row', { name: /Msasa Depot/ });
     // the site was added today, so the only week due is this one (if its window is open)
@@ -298,6 +301,27 @@ test.describe.serial('a working day', () => {
     await expect(training.getByText('NEW', { exact: true })).toBeVisible();
     await training.getByRole('button', { name: 'Open First aid' }).click();
     await expect(page.getByRole('dialog', { name: 'First aid' }).getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // the site records its own training, and the SHE team verifies it
+    await page.getByRole('button', { name: 'Record a training' }).click();
+    const own = page.getByRole('form', { name: 'Record a training' });
+    await own.getByLabel('Name of training').fill('Site induction');
+    await own.getByLabel('Trainer').fill(MANAGER.name);
+    await own.getByLabel('Personnel trained').fill(INJURED);
+    await own.getByLabel('Number trained').fill('1');
+    await own.getByLabel('Supporting document').setInputFiles({ name: 'induction.pdf', mimeType: 'application/pdf', buffer: makePdf('Induction') });
+    await own.getByRole('button', { name: 'Submit training' }).click();
+    const induction = page.getByRole('region', { name: 'Trainings' }).getByRole('row', { name: /Site induction/ });
+    await expect(induction).toContainText('Awaiting verification');
+    await she.reload();
+    const toVerify = she.getByRole('region', { name: 'Trainings' }).getByRole('row', { name: /Site induction/ });
+    await expect(toVerify).toContainText(`Recorded by the site: ${MANAGER.name}`);
+    await toVerify.getByRole('button', { name: 'Verify Site induction' }).click();
+    await expect(toVerify).toContainText(`Verified by ${SHE.name}`);
+    // the manager sees it verified (opening the page reads the notification telling them so)
+    await page.reload();
+    await expect(induction).toContainText(`Verified by ${SHE.name}`);
   });
 
   test('inspection: SHE writes the report, the regional office assigns the NC, the site completes it, SHE closes it', async ({ page, browser }) => {
